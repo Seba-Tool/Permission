@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Permission Checker — BLQ1</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
+      --ok: #16a34a; --no: #dc2626; --border: #334155; --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    .wrap { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+    .tabs button, button, select, input {
+      background: #0f172a; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 14px;
+    }
+    button { cursor: pointer; }
+    .tabs button.active { background: var(--accent); color: #0f172a; font-weight: 700; border-color: var(--accent); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    textarea {
+      width: 100%; min-height: 220px; background: #0f172a; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, monospace;
+    }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 14px; }
+    th, td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; }
+    .badge { padding: 3px 8px; border-radius: 999px; font-weight: 700; font-size: 12px; display: inline-block; }
+    .si { background: rgba(22,163,74,.2); color: #4ade80; border: 1px solid var(--ok); }
+    .no { background: rgba(220,38,38,.2); color: #f87171; border: 1px solid var(--no); }
+    .muted { color: var(--muted); font-size: 13px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .hidden { display: none; }
+    .auth-box { max-width: 400px; margin: 40px auto; display: grid; gap: 12px; }
+  </style>
+</head>
+<body>
+  <div id="authCard" class="card auth-box">
+    <h1 style="margin:0;font-size:20px;">Accesso Permission Checker</h1>
+    <div class="muted">Usa l'account creato su Supabase Authentication.</div>
+    <input id="emailInput" type="email" placeholder="Email" />
+    <input id="passwordInput" type="password" placeholder="Password" />
+    <button onclick="signIn()">Accedi</button>
+    <div id="authMsg" class="muted"></div>
+  </div>
+
+  <div id="appWrap" class="wrap hidden">
+    <div class="card row">
+      <div>
+        <h1 style="margin:0;font-size:20px;">Training / Permission Checker</h1>
+        <div class="muted" id="userInfo">Connesso</div>
+      </div>
+      <div class="row">
+        <div class="tabs">
+          <button id="tabMove" class="active" onclick="switchDataset('labor_move')">LABOR MOVE</button>
+          <button id="tabShare" onclick="switchDataset('labor_share')">LABOR SHARE</button>
+        </div>
+        <button onclick="signOut()">Esci</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px;">
+          <label for="processSelect"><strong>Processo da controllare</strong></label>
+          <select id="processSelect" onchange="renderCheck()"></select>
+        </div>
+        <textarea id="loginInput" placeholder="Incolla qui i login (uno per riga o in colonna)..." oninput="renderCheck()"></textarea>
+        <div class="actions" style="margin-top:10px;">
+          <button onclick="copyList('si')">Copia SI</button>
+          <button onclick="copyList('no')">Copia NO</button>
+          <button onclick="clearLogins()">Pulisci</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <strong>Risultati</strong>
+          <div class="muted" id="stats">SI: 0 · NO: 0</div>
+        </div>
+        <div style="max-height:320px; overflow:auto;">
+          <table>
+            <thead><tr><th>Login</th><th>Permission</th></tr></thead>
+            <tbody id="resultBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:10px;">
+        <strong>Gestione rapida trainati sul processo selezionato</strong>
+        <span class="muted" id="trainedCount">0 trainati</span>
+      </div>
+      <div class="row" style="justify-content:flex-start;">
+        <input id="editLoginInput" placeholder="Aggiungi o rimuovi login (es. mario)" />
+        <button onclick="mutateLogin('ADD')">Aggiungi</button>
+        <button onclick="mutateLogin('REMOVE')">Rimuovi</button>
+        <button onclick="reloadAll()">Aggiorna dal DB</button>
+      </div>
+      <div id="statusMsg" class="muted" style="margin-top:8px;"></div>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://bzsglipnldjgpinihqay.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_vXA53Cty4FPHOtqhXYCByQ_wK_UiZ4y";
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let currentDataset = "labor_move";
+    let processes = [];
+    let loginsByProcess = {}; // process_id -> Set(login)
+    let lastRows = [];
+    let currentUser = null;
+
+    async function initAuth() {
+      const { data: { session } } = await sb.auth.getSession();
+      handleSession(session);
+      sb.auth.onAuthStateChange((_event, sess) => handleSession(sess));
+    }
+
+   function handleSession(session) {
+  currentUser = session?.user || null;
+  const authCard = document.getElementById("authCard");
+  const appWrap = document.getElementById("appWrap");
+  authCard.style.display = currentUser ? "none" : "grid";
+  appWrap.classList.toggle("hidden", !currentUser);
+  if (currentUser) {
+    document.getElementById("userInfo").textContent = `Utente: ${currentUser.email}`;
+    reloadAll();
+  }
+}
+
+
+    async function signIn() {
+      const email = document.getElementById("emailInput").value.trim();
+      const password = document.getElementById("passwordInput").value;
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      document.getElementById("authMsg").textContent = error ? error.message : "";
+    }
+
+    async function signOut() {
+      await sb.auth.signOut();
+    }
+
+    function switchDataset(ds) {
+      currentDataset = ds;
+      document.getElementById("tabMove").classList.toggle("active", ds === "labor_move");
+      document.getElementById("tabShare").classList.toggle("active", ds === "labor_share");
+      populateProcesses();
+      renderCheck();
+    }
+
+    async function reloadAll() {
+      setStatus("Caricamento dal database...");
+      const { data: procs, error: pErr } = await sb
+        .from("processes")
+        .select("*")
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true });
+      if (pErr) return setStatus("Errore processes: " + pErr.message);
+
+      const { data: trained, error: tErr } = await sb
+        .from("trained_logins")
+        .select("process_id, login");
+      if (tErr) return setStatus("Errore trained_logins: " + tErr.message);
+
+      processes = procs || [];
+      loginsByProcess = {};
+      for (const row of (trained || [])) {
+        if (!loginsByProcess[row.process_id]) loginsByProcess[row.process_id] = new Set();
+        loginsByProcess[row.process_id].add(row.login.toLowerCase());
+      }
+      populateProcesses();
+      renderCheck();
+      setStatus("Sincronizzato.");
+    }
+
+    function populateProcesses() {
+      const sel = document.getElementById("processSelect");
+      const list = processes.filter(p => p.dataset === currentDataset);
+      const prev = sel.value;
+      sel.innerHTML = list.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
+      if (list.some(p => p.id === prev)) sel.value = prev;
+    }
+
+    function parseLogins(text) {
+      return text.split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+    }
+
+    function renderCheck() {
+      const procId = document.getElementById("processSelect").value;
+      const proc = processes.find(p => p.id === procId);
+      const allowed = loginsByProcess[procId] || new Set();
+      document.getElementById("trainedCount").textContent = `${allowed.size} trainati`;
+
+      const logins = parseLogins(document.getElementById("loginInput").value);
+      let si = 0, no = 0;
+      lastRows = logins.map(login => {
+        const ok = allowed.has(login);
+        ok ? si++ : no++;
+        return { login, ok };
+      });
+
+      document.getElementById("stats").textContent = `SI: ${si} · NO: ${no}`;
+      document.getElementById("resultBody").innerHTML = lastRows.map(r => `
+        <tr>
+          <td><code>${escapeHtml(r.login)}</code></td>
+          <td><span class="badge ${r.ok ? "si" : "no"}">${r.ok ? "Si" : "No"}</span></td>
+        </tr>
+      `).join("");
+      if (proc) document.getElementById("editLoginInput").placeholder = `Login per ${proc.name}...`;
+    }
+
+    async function mutateLogin(action) {
+      const procId = document.getElementById("processSelect").value;
+      const proc = processes.find(p => p.id === procId);
+      const login = document.getElementById("editLoginInput").value.trim().toLowerCase();
+      if (!proc || !login) return;
+
+      if (action === "ADD") {
+        const { error } = await sb.from("trained_logins").upsert(
+          { process_id: procId, login, updated_by: currentUser.id },
+          { onConflict: "process_id,login" }
+        );
+        if (error) return setStatus("Errore aggiunta: " + error.message);
+      } else {
+        const { error } = await sb.from("trained_logins").delete().eq("process_id", procId).eq("login", login);
+        if (error) return setStatus("Errore rimozione: " + error.message);
+      }
+
+      await sb.from("audit_log").insert({
+        dataset: currentDataset,
+        process_name: proc.name,
+        login,
+        action,
+        actor_email: currentUser.email
+      });
+
+      document.getElementById("editLoginInput").value = "";
+      await reloadAll();
+      setStatus(`${action === "ADD" ? "Aggiunto" : "Rimosso"} ${login} su ${proc.name}.`);
+    }
+
+    function copyList(type) {
+      const text = lastRows.filter(r => type === "si" ? r.ok : !r.ok).map(r => r.login).join("\n");
+      navigator.clipboard?.writeText(text);
+    }
+
+    function clearLogins() {
+      document.getElementById("loginInput").value = "";
+      renderCheck();
+    }
+
+    function setStatus(msg) {
+      document.getElementById("statusMsg").textContent = msg;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    initAuth();
+  </script>
+</body>
+</html>
