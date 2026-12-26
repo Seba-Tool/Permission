@@ -145,9 +145,7 @@
       resize: vertical;
       line-height: 1.45;
     }
-    textarea.compact {
-      min-height: 130px;
-    }
+    textarea.compact { min-height: 130px; }
 
     table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
     th, td { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: left; }
@@ -279,7 +277,7 @@
     }
     .modal-box {
       width: 100%;
-      max-width: 430px;
+      max-width: 450px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 16px;
@@ -331,7 +329,10 @@
     <div class="card row">
       <div>
         <h1 style="margin:0;font-size:20px;">Training / Permission Checker</h1>
-        <div class="muted" id="userInfo">Connesso</div>
+        <div class="row" style="justify-content:flex-start; gap:8px; margin-top:4px;">
+          <span class="muted" id="userInfo">Connesso</span>
+          <span id="adminBadge" class="pill hidden">BULK ADMIN</span>
+        </div>
       </div>
       <div class="row" style="gap:10px;">
         <div class="seg">
@@ -442,7 +443,7 @@
             <div class="muted">Dataset attivo: <strong id="activeDatasetLabel">LABOR MOVE</strong>.</div>
           </div>
 
-          <div class="field">
+          <div id="createModeField" class="field hidden">
             <label>Modalità di creazione</label>
             <div class="radio-group">
               <label class="radio-card">
@@ -471,6 +472,35 @@
             <button id="btnCreateProcess" class="btn-primary" onclick="createProcess()">Crea processo</button>
           </div>
           <div id="processMsg" class="muted"></div>
+        </div>
+      </div>
+
+      <!-- BULK ADMIN CARD -->
+      <div id="bulkAdminCard" class="card hidden" style="display:grid; gap:14px;">
+        <div class="row">
+          <div>
+            <h2 style="margin:0 0 4px 0; font-size:17px;">Operazioni Bulk (solo admin)</h2>
+            <div class="muted">Aggiungi o rimuovi liste intere in un colpo solo (protetto da RPC SQL <code>SECURITY DEFINER</code>).</div>
+          </div>
+          <span class="pill">RPC GATED</span>
+        </div>
+
+        <div class="grid-2" style="align-items:start;">
+          <div class="field">
+            <label for="bulkProcessSelect">Processo di destinazione nel dataset attivo</label>
+            <select id="bulkProcessSelect" onchange="updateBulkActionPreview()"></select>
+            <div id="bulkActionPreview" class="muted" style="margin-top:4px;">Incolla una lista per vedere quanti login verranno effettivamente aggiunti o rimossi.</div>
+            <div class="actions" style="margin-top:6px;">
+              <button id="btnBulkAdd" class="btn-ok" onclick="openBulkConfirmModal('BULK_ADD')">Bulk Add</button>
+              <button id="btnBulkRemove" class="btn-no" onclick="openBulkConfirmModal('BULK_REMOVE')">Bulk Remove</button>
+            </div>
+            <div id="bulkMsg" class="muted"></div>
+          </div>
+
+          <div class="field">
+            <label for="bulkLoginsInput">Lista login (colonna Excel, righe, spazi o virgole)</label>
+            <textarea id="bulkLoginsInput" class="compact" placeholder="mario&#10;luca&#10;fssmaia" oninput="updateBulkActionPreview()"></textarea>
+          </div>
         </div>
       </div>
 
@@ -521,6 +551,7 @@
     let loginsByProcess = {};
     let lastRows = [];
     let currentUser = null;
+    let isBulkAdmin = false;
     let pendingMutation = null;
 
     function normalizeAuthEmail(rawLogin) {
@@ -539,20 +570,43 @@
 
     async function initAuth() {
       const { data: { session } } = await sb.auth.getSession();
-      handleSession(session);
-      sb.auth.onAuthStateChange((_event, sess) => handleSession(sess));
+      await handleSession(session);
+      sb.auth.onAuthStateChange((_event, sess) => { handleSession(sess); });
     }
 
-    function handleSession(session) {
+    async function handleSession(session) {
       currentUser = session?.user || null;
       const authCard = document.getElementById("authCard");
       const appWrap = document.getElementById("appWrap");
       authCard.style.display = currentUser ? "none" : "grid";
       appWrap.classList.toggle("hidden", !currentUser);
+
       if (currentUser) {
         document.getElementById("userInfo").textContent = `Utente: ${formatActorLabel(currentUser.email)}`;
-        reloadAll();
+        await checkBulkAdmin();
+        await reloadAll();
+      } else {
+        isBulkAdmin = false;
+        applyAdminUI();
       }
+    }
+
+    async function checkBulkAdmin() {
+      const { data, error } = await sb.rpc("is_bulk_admin");
+      isBulkAdmin = !error && Boolean(data);
+      applyAdminUI();
+    }
+
+    function applyAdminUI() {
+      document.getElementById("adminBadge").classList.toggle("hidden", !isBulkAdmin);
+      document.getElementById("bulkAdminCard").classList.toggle("hidden", !isBulkAdmin);
+      document.getElementById("createModeField").classList.toggle("hidden", !isBulkAdmin);
+
+      if (!isBulkAdmin) {
+        const radioSection = document.querySelector('input[name="createMode"][value="section_only"]');
+        if (radioSection) radioSection.checked = true;
+      }
+      toggleCreateMode();
     }
 
     async function signIn() {
@@ -585,6 +639,7 @@
       renderManageSuggestions();
       document.getElementById("manageProcessSelect").value = "";
       updateManageButtonsState();
+      updateBulkActionPreview();
     }
 
     function switchView(view) {
@@ -602,6 +657,7 @@
         renderManageSuggestions();
         updateManageButtonsState();
         updateBulkPreview();
+        updateBulkActionPreview();
       }
       if (view === "overview" || view === "manage") loadAuditLog();
     }
@@ -632,6 +688,7 @@
       renderOverview();
       renderManageSuggestions();
       updateManageButtonsState();
+      updateBulkActionPreview();
       await loadAuditLog();
       setStatus("Sincronizzato con Supabase.");
     }
@@ -652,6 +709,15 @@
         `<option value="">-- Seleziona processo --</option>` +
         list.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
       if (list.some(p => p.id === prevManage)) manageSel.value = prevManage;
+
+      const bulkSel = document.getElementById("bulkProcessSelect");
+      if (bulkSel) {
+        const prevBulk = bulkSel.value;
+        bulkSel.innerHTML =
+          `<option value="">-- Seleziona processo --</option>` +
+          list.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
+        if (list.some(p => p.id === prevBulk)) bulkSel.value = prevBulk;
+      }
     }
 
     function parseLogins(text) {
@@ -829,6 +895,7 @@
     }
 
     function getCreateMode() {
+      if (!isBulkAdmin) return "section_only";
       return document.querySelector('input[name="createMode"]:checked')?.value || "section_only";
     }
 
@@ -853,6 +920,35 @@
         : `${unique.length} login univoci pronti`;
     }
 
+    function updateBulkActionPreview() {
+      const previewEl = document.getElementById("bulkActionPreview");
+      const btnAdd = document.getElementById("btnBulkAdd");
+      const btnRemove = document.getElementById("btnBulkRemove");
+      if (!previewEl || !btnAdd || !btnRemove) return;
+
+      const procId = document.getElementById("bulkProcessSelect")?.value || "";
+      const unique = parseUniqueLogins(document.getElementById("bulkLoginsInput")?.value || "");
+
+      if (!procId || !unique.length) {
+        previewEl.textContent = "Seleziona un processo e incolla una lista per vedere l'impatto reale.";
+        btnAdd.disabled = !procId || !unique.length;
+        btnRemove.disabled = !procId || !unique.length;
+        return;
+      }
+
+      const currentSet = loginsByProcess[procId] || new Set();
+      const toAdd = unique.filter(l => !currentSet.has(l));
+      const toRemove = unique.filter(l => currentSet.has(l));
+
+      previewEl.innerHTML =
+        `Univoci: <strong>${unique.length}</strong> · ` +
+        `Nuovi da aggiungere: <strong style="color:#34d399;">${toAdd.length}</strong> · ` +
+        `Presenti da rimuovere: <strong style="color:#fb7185;">${toRemove.length}</strong>`;
+
+      btnAdd.disabled = toAdd.length === 0;
+      btnRemove.disabled = toRemove.length === 0;
+    }
+
     async function loadAuditLog() {
       const { data, error } = await sb
         .from("audit_log")
@@ -868,7 +964,11 @@
               const when = row.created_at
                 ? new Date(row.created_at).toLocaleString("it-IT", { day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit" })
                 : "-";
-              const badgeClass = row.action === "ADD" ? "si" : row.action === "REMOVE" ? "no" : "bulk";
+              const badgeClass = row.action === "ADD" || row.action === "BULK_ADD"
+                ? "si"
+                : row.action === "REMOVE" || row.action === "BULK_REMOVE"
+                  ? "no"
+                  : "bulk";
               return `
                 <tr>
                   <td class="muted">${escapeHtml(when)}</td>
@@ -917,7 +1017,7 @@
       }
 
       msgEl.textContent = "";
-      pendingMutation = { action, login, procId, procName: proc.name };
+      pendingMutation = { kind: "SINGLE", action, login, procId, procName: proc.name };
 
       const isAdd = action === "ADD";
       document.getElementById("modalTitle").textContent = isAdd ? "Conferma inserimento" : "Conferma rimozione";
@@ -932,6 +1032,66 @@
       document.getElementById("confirmModal").classList.remove("hidden");
     }
 
+    function openBulkConfirmModal(action) {
+      const msgEl = document.getElementById("bulkMsg");
+      delete msgEl.dataset.sticky;
+
+      if (!isBulkAdmin) {
+        msgEl.style.color = "#fb7185";
+        msgEl.textContent = "Accesso negato: solo gli admin possono eseguire operazioni bulk.";
+        return;
+      }
+
+      const procId = document.getElementById("bulkProcessSelect").value;
+      const proc = processes.find(p => p.id === procId);
+      const unique = parseUniqueLogins(document.getElementById("bulkLoginsInput").value);
+
+      if (!proc) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = "Seleziona prima un processo.";
+        return;
+      }
+      if (!unique.length) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = "Inserisci almeno un login.";
+        return;
+      }
+
+      const currentSet = loginsByProcess[procId] || new Set();
+      const targetLogins = action === "BULK_ADD"
+        ? unique.filter(l => !currentSet.has(l))
+        : unique.filter(l => currentSet.has(l));
+
+      if (!targetLogins.length) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = action === "BULK_ADD"
+          ? "Nessun login nuovo da aggiungere."
+          : "Nessun login presente da rimuovere.";
+        return;
+      }
+
+      pendingMutation = {
+        kind: "BULK",
+        action,
+        procId,
+        procName: proc.name,
+        logins: targetLogins
+      };
+
+      const isAdd = action === "BULK_ADD";
+      const sample = targetLogins.slice(0, 5).join(", ");
+      document.getElementById("modalTitle").textContent = isAdd ? "Conferma Bulk Add" : "Conferma Bulk Remove";
+      document.getElementById("modalText").innerHTML = isAdd
+        ? `Vuoi <strong>aggiungere ${targetLogins.length} login</strong> in <strong>${escapeHtml(proc.name)}</strong>?<br><span class="muted">Esempi: ${escapeHtml(sample)}${targetLogins.length > 5 ? ", ..." : ""}</span>`
+        : `Vuoi <strong>rimuovere ${targetLogins.length} login</strong> da <strong>${escapeHtml(proc.name)}</strong>?<br><span class="muted">Esempi: ${escapeHtml(sample)}${targetLogins.length > 5 ? ", ..." : ""}</span>`;
+
+      const confirmBtn = document.getElementById("modalConfirmBtn");
+      confirmBtn.className = isAdd ? "btn-ok" : "btn-no";
+      confirmBtn.textContent = isAdd ? `Sì, aggiungi (${targetLogins.length})` : `Sì, rimuovi (${targetLogins.length})`;
+
+      document.getElementById("confirmModal").classList.remove("hidden");
+    }
+
     function closeConfirmModal() {
       pendingMutation = null;
       document.getElementById("confirmModal").classList.add("hidden");
@@ -939,9 +1099,15 @@
 
     async function executePendingMutation() {
       if (!pendingMutation) return;
-      const { action, login, procId, procName } = pendingMutation;
+      const mut = pendingMutation;
       closeConfirmModal();
 
+      if (mut.kind === "BULK") {
+        await executeBulkMutation(mut);
+        return;
+      }
+
+      const { action, login, procId, procName } = mut;
       const msgEl = document.getElementById("manageMsg");
       let changedRows = [];
 
@@ -1010,6 +1176,36 @@
       updateManageButtonsState();
     }
 
+    async function executeBulkMutation({ action, procId, procName, logins }) {
+      const msgEl = document.getElementById("bulkMsg");
+      const rpcName = action === "BULK_ADD" ? "bulk_add_logins" : "bulk_remove_logins";
+
+      setStatus(`Esecuzione ${action} su ${procName}...`);
+      const { data, error } = await sb.rpc(rpcName, {
+        p_process_id: procId,
+        p_logins: logins
+      });
+
+      if (error) {
+        msgEl.style.color = "#fb7185";
+        msgEl.dataset.sticky = "1";
+        msgEl.textContent = `Errore ${action}: ${error.message}`;
+        setStatus("Errore operazione bulk.");
+        return;
+      }
+
+      const count = Number(data || 0);
+      document.getElementById("bulkLoginsInput").value = "";
+      document.getElementById("bulkProcessSelect").value = "";
+      msgEl.style.color = "#34d399";
+      msgEl.dataset.sticky = "1";
+      msgEl.textContent = action === "BULK_ADD"
+        ? `Bulk Add completato: ${count} login aggiunti in ${procName}.`
+        : `Bulk Remove completato: ${count} login rimossi da ${procName}.`;
+
+      await reloadAll();
+    }
+
     async function createProcess() {
       const nameInput = document.getElementById("newProcessName");
       const loginsInput = document.getElementById("newProcessLogins");
@@ -1054,35 +1250,18 @@
 
       let importedCount = 0;
       if (mode === "with_list" && uniqueLogins.length) {
-        const chunkSize = 200;
-        for (let i = 0; i < uniqueLogins.length; i += chunkSize) {
-          const batch = uniqueLogins.slice(i, i + chunkSize).map(login => ({
-            process_id: created.id,
-            login,
-            updated_by: currentUser.id
-          }));
-          const { data: inserted, error: bErr } = await sb
-            .from("trained_logins")
-            .upsert(batch, { onConflict: "process_id,login", ignoreDuplicates: true })
-            .select();
-          if (bErr) {
-            btn.disabled = false;
-            msgEl.style.color = "#fbbf24";
-            msgEl.textContent = `Processo "${name}" creato, ma errore import lista: ${bErr.message}`;
-            await reloadAll();
-            return;
-          }
-          importedCount += (inserted || []).length;
-        }
-
-        const sample = uniqueLogins.slice(0, 3).join(", ");
-        await sb.from("audit_log").insert({
-          dataset: currentDataset,
-          process_name: name,
-          login: `${importedCount} login (${sample}${uniqueLogins.length > 3 ? ", ..." : ""})`,
-          action: "BULK_ADD",
-          actor_email: currentUser.email
+        const { data: insertedCount, error: bErr } = await sb.rpc("bulk_add_logins", {
+          p_process_id: created.id,
+          p_logins: uniqueLogins
         });
+        if (bErr) {
+          btn.disabled = false;
+          msgEl.style.color = "#fbbf24";
+          msgEl.textContent = `Processo "${name}" creato, ma errore import lista: ${bErr.message}`;
+          await reloadAll();
+          return;
+        }
+        importedCount = Number(insertedCount || 0);
       }
 
       nameInput.value = "";
