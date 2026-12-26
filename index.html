@@ -145,6 +145,9 @@
       resize: vertical;
       line-height: 1.45;
     }
+    textarea.compact {
+      min-height: 130px;
+    }
 
     table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
     th, td { border-bottom: 1px solid var(--border); padding: 9px 10px; text-align: left; }
@@ -159,6 +162,7 @@
     }
     .si { background: var(--ok-bg); color: #34d399; border: 1px solid var(--ok); }
     .no { background: var(--no-bg); color: #fb7185; border: 1px solid var(--no); }
+    .bulk { background: var(--warn-bg); color: #fbbf24; border: 1px solid var(--warn); }
     .pill {
       background: rgba(56, 189, 248, 0.14);
       color: #7dd3fc;
@@ -226,17 +230,8 @@
     }
     .matrix-item.dim { opacity: 0.25; }
 
-    .suggest-box {
-      position: relative;
-      display: grid;
-      gap: 6px;
-    }
-    .suggest-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 6px;
-    }
+    .suggest-box { position: relative; display: grid; gap: 6px; }
+    .suggest-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .suggest-chip {
       background: rgba(56, 189, 248, 0.12);
       border: 1px solid rgba(56, 189, 248, 0.35);
@@ -247,10 +242,26 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       cursor: pointer;
     }
-    .suggest-chip:hover {
-      background: rgba(56, 189, 248, 0.25);
-      border-color: var(--accent);
+    .suggest-chip:hover { background: rgba(56, 189, 248, 0.25); border-color: var(--accent); }
+
+    .radio-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
     }
+    .radio-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .radio-card input { margin: 0; accent-color: var(--accent); }
 
     .field { display: grid; gap: 6px; }
     .field label { font-size: 13px; font-weight: 600; color: var(--muted); }
@@ -428,7 +439,21 @@
         <div class="card" style="display:grid; gap:14px; align-content:start;">
           <div>
             <h2 style="margin:0 0 4px 0; font-size:17px;">Nuovo processo</h2>
-            <div class="muted">Crea una nuova colonna nel dataset attivo (<strong id="activeDatasetLabel">LABOR MOVE</strong>) direttamente su Supabase.</div>
+            <div class="muted">Dataset attivo: <strong id="activeDatasetLabel">LABOR MOVE</strong>.</div>
+          </div>
+
+          <div class="field">
+            <label>Modalità di creazione</label>
+            <div class="radio-group">
+              <label class="radio-card">
+                <input type="radio" name="createMode" value="section_only" checked onchange="toggleCreateMode()" />
+                <span>Crea solo sezione</span>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="createMode" value="with_list" onchange="toggleCreateMode()" />
+                <span>Inserisci lista login</span>
+              </label>
+            </div>
           </div>
 
           <div class="field">
@@ -436,8 +461,14 @@
             <input id="newProcessName" placeholder="es. REBIN, PACK..." autocomplete="off" />
           </div>
 
+          <div id="bulkLoginField" class="field hidden">
+            <label for="newProcessLogins">Lista login (uno per riga, colonna o separati da spazio/virgola)</label>
+            <textarea id="newProcessLogins" class="compact" placeholder="mario&#10;luca&#10;saratuzz" oninput="updateBulkPreview()"></textarea>
+            <div id="bulkPreview" class="muted">0 login univoci pronti</div>
+          </div>
+
           <div class="actions">
-            <button class="btn-primary" onclick="createProcess()">Crea processo</button>
+            <button id="btnCreateProcess" class="btn-primary" onclick="createProcess()">Crea processo</button>
           </div>
           <div id="processMsg" class="muted"></div>
         </div>
@@ -570,6 +601,7 @@
       if (view === "manage") {
         renderManageSuggestions();
         updateManageButtonsState();
+        updateBulkPreview();
       }
       if (view === "overview" || view === "manage") loadAuditLog();
     }
@@ -626,6 +658,10 @@
       return text.split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
     }
 
+    function parseUniqueLogins(text) {
+      return Array.from(new Set(parseLogins(text)));
+    }
+
     function renderCheck() {
       const procId = document.getElementById("processSelect").value;
       const allowed = loginsByProcess[procId] || new Set();
@@ -649,7 +685,7 @@
     }
 
     function getDatasetLoginMap(dataset = currentDataset) {
-      const map = new Map(); // login -> array of process names
+      const map = new Map();
       for (const p of processes.filter(proc => proc.dataset === dataset)) {
         const set = loginsByProcess[p.id];
         if (!set) continue;
@@ -666,7 +702,6 @@
       const q = (document.getElementById("overviewSearch")?.value || "").trim().toLowerCase();
       let totalAssigned = 0;
 
-      // Suggerimenti live per login parziali
       const suggEl = document.getElementById("overviewSuggestions");
       if (suggEl) {
         if (!q) {
@@ -698,7 +733,6 @@
         const set = loginsByProcess[p.id] || new Set();
         totalAssigned += set.size;
 
-        // Porta in cima i login che matchano la ricerca
         const items = Array.from(set).sort((a, b) => {
           if (q) {
             const aHit = a.includes(q) ? 0 : 1;
@@ -728,7 +762,6 @@
         `;
       }).join("");
 
-      // Riporta in alto lo scroll delle colonne quando si cerca
       wrap.querySelectorAll(".matrix-list").forEach(el => { el.scrollTop = 0; });
 
       document.getElementById("overviewMeta").textContent =
@@ -736,8 +769,7 @@
     }
 
     function selectOverviewLogin(login) {
-      const inp = document.getElementById("overviewSearch");
-      inp.value = login;
+      document.getElementById("overviewSearch").value = login;
       renderOverview();
     }
 
@@ -796,6 +828,31 @@
       }
     }
 
+    function getCreateMode() {
+      return document.querySelector('input[name="createMode"]:checked')?.value || "section_only";
+    }
+
+    function toggleCreateMode() {
+      const isBulk = getCreateMode() === "with_list";
+      document.getElementById("bulkLoginField").classList.toggle("hidden", !isBulk);
+      document.getElementById("btnCreateProcess").textContent = isBulk
+        ? "Crea processo e importa lista"
+        : "Crea processo";
+      updateBulkPreview();
+    }
+
+    function updateBulkPreview() {
+      const raw = document.getElementById("newProcessLogins")?.value || "";
+      const all = parseLogins(raw);
+      const unique = Array.from(new Set(all));
+      const previewEl = document.getElementById("bulkPreview");
+      if (!previewEl) return;
+      const dupCount = all.length - unique.length;
+      previewEl.textContent = dupCount > 0
+        ? `${unique.length} login univoci pronti (${dupCount} duplicati ignorati)`
+        : `${unique.length} login univoci pronti`;
+    }
+
     async function loadAuditLog() {
       const { data, error } = await sb
         .from("audit_log")
@@ -811,11 +868,11 @@
               const when = row.created_at
                 ? new Date(row.created_at).toLocaleString("it-IT", { day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit" })
                 : "-";
-              const isAdd = row.action === "ADD";
+              const badgeClass = row.action === "ADD" ? "si" : row.action === "REMOVE" ? "no" : "bulk";
               return `
                 <tr>
                   <td class="muted">${escapeHtml(when)}</td>
-                  <td><span class="badge ${isAdd ? "si" : "no"}">${isAdd ? "ADD" : "REMOVE"}</span></td>
+                  <td><span class="badge ${badgeClass}">${escapeHtml(row.action || "")}</span></td>
                   <td><code>${escapeHtml(row.login || "")}</code></td>
                   <td><strong>${escapeHtml(row.process_name || "")}</strong></td>
                   <td class="muted">${escapeHtml(formatActorLabel(row.actor_email || ""))}</td>
@@ -955,33 +1012,88 @@
 
     async function createProcess() {
       const nameInput = document.getElementById("newProcessName");
-      const name = nameInput.value.trim().toUpperCase();
+      const loginsInput = document.getElementById("newProcessLogins");
       const msgEl = document.getElementById("processMsg");
+      const btn = document.getElementById("btnCreateProcess");
+      const mode = getCreateMode();
 
+      const name = nameInput.value.trim().toUpperCase();
       if (!name) {
         msgEl.style.color = "#fbbf24";
         msgEl.textContent = "Inserisci il nome del nuovo processo.";
         return;
       }
 
-      const sameDataset = processes.filter(p => p.dataset === currentDataset);
-      const nextOrder = sameDataset.reduce((max, p) => Math.max(max, p.sort_order || 0), 0) + 1;
-
-      const { error } = await sb.from("processes").insert({
-        dataset: currentDataset,
-        name,
-        sort_order: nextOrder
-      });
-
-      if (error) {
-        msgEl.style.color = "#fb7185";
-        msgEl.textContent = "Errore creazione processo: " + error.message;
+      const uniqueLogins = mode === "with_list" ? parseUniqueLogins(loginsInput.value) : [];
+      if (mode === "with_list" && !uniqueLogins.length) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = "Hai scelto 'Inserisci lista login', ma la lista è vuota.";
         return;
       }
 
+      btn.disabled = true;
+      const sameDataset = processes.filter(p => p.dataset === currentDataset);
+      const nextOrder = sameDataset.reduce((max, p) => Math.max(max, p.sort_order || 0), 0) + 1;
+
+      const { data: created, error } = await sb
+        .from("processes")
+        .insert({
+          dataset: currentDataset,
+          name,
+          sort_order: nextOrder
+        })
+        .select()
+        .single();
+
+      if (error || !created) {
+        btn.disabled = false;
+        msgEl.style.color = "#fb7185";
+        msgEl.textContent = "Errore creazione processo: " + (error?.message || "risposta vuota");
+        return;
+      }
+
+      let importedCount = 0;
+      if (mode === "with_list" && uniqueLogins.length) {
+        const chunkSize = 200;
+        for (let i = 0; i < uniqueLogins.length; i += chunkSize) {
+          const batch = uniqueLogins.slice(i, i + chunkSize).map(login => ({
+            process_id: created.id,
+            login,
+            updated_by: currentUser.id
+          }));
+          const { data: inserted, error: bErr } = await sb
+            .from("trained_logins")
+            .upsert(batch, { onConflict: "process_id,login", ignoreDuplicates: true })
+            .select();
+          if (bErr) {
+            btn.disabled = false;
+            msgEl.style.color = "#fbbf24";
+            msgEl.textContent = `Processo "${name}" creato, ma errore import lista: ${bErr.message}`;
+            await reloadAll();
+            return;
+          }
+          importedCount += (inserted || []).length;
+        }
+
+        const sample = uniqueLogins.slice(0, 3).join(", ");
+        await sb.from("audit_log").insert({
+          dataset: currentDataset,
+          process_name: name,
+          login: `${importedCount} login (${sample}${uniqueLogins.length > 3 ? ", ..." : ""})`,
+          action: "BULK_ADD",
+          actor_email: currentUser.email
+        });
+      }
+
       nameInput.value = "";
+      loginsInput.value = "";
+      updateBulkPreview();
+      btn.disabled = false;
+
       msgEl.style.color = "#34d399";
-      msgEl.textContent = `Processo "${name}" creato correttamente.`;
+      msgEl.textContent = mode === "with_list"
+        ? `Processo "${name}" creato con ${importedCount} login importati.`
+        : `Processo "${name}" creato correttamente.`;
       await reloadAll();
     }
 
