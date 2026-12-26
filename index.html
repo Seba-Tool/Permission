@@ -226,6 +226,32 @@
     }
     .matrix-item.dim { opacity: 0.25; }
 
+    .suggest-box {
+      position: relative;
+      display: grid;
+      gap: 6px;
+    }
+    .suggest-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .suggest-chip {
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #e2e8f0;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      cursor: pointer;
+    }
+    .suggest-chip:hover {
+      background: rgba(56, 189, 248, 0.25);
+      border-color: var(--accent);
+    }
+
     .field { display: grid; gap: 6px; }
     .field label { font-size: 13px; font-weight: 600; color: var(--muted); }
 
@@ -282,7 +308,7 @@
   <div id="authCard" class="card auth-box">
     <h1 style="margin:0;font-size:22px;">Permission Checker — BLQ1</h1>
     <div class="muted">Inserisci il tuo login (oppure email completa) e la password condivisa.</div>
-    <input id="loginAuthInput" type="text" placeholder="Login (es. saratuzz)" autocomplete="username" />
+    <input id="loginAuthInput" type="text" placeholder="Login (es. sebatrov)" autocomplete="username" />
     <input id="passwordInput" type="password" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter') signIn()" />
     <button class="btn-primary" onclick="signIn()">Accedi</button>
     <div id="authMsg" class="muted" style="color:#fb7185;"></div>
@@ -345,13 +371,14 @@
     <!-- VIEW 2: PANORAMICA (STILE EXCEL) -->
     <div id="viewOverview" class="hidden" style="display:grid; gap:16px;">
       <div class="card">
-        <div class="row" style="margin-bottom:14px;">
+        <div class="row" style="margin-bottom:10px;">
           <div>
             <strong style="font-size:16px;">Visione generale trainati per processo</strong>
             <div class="muted" id="overviewMeta">0 processi · 0 assegnazioni totali</div>
           </div>
-          <input id="overviewSearch" type="search" placeholder="Cerca login in tutte le colonne..." oninput="renderOverview()" style="min-width:240px;" />
+          <input id="overviewSearch" type="search" placeholder="Digita login parziale o completo..." oninput="renderOverview()" style="min-width:260px;" />
         </div>
+        <div id="overviewSuggestions" class="suggest-list" style="margin-bottom:12px;"></div>
         <div id="matrixWrap" class="matrix-scroll"></div>
       </div>
 
@@ -377,22 +404,23 @@
         <div class="card" style="display:grid; gap:14px; align-content:start;">
           <div>
             <h2 style="margin:0 0 4px 0; font-size:17px;">Aggiungi o rimuovi login</h2>
-            <div class="muted">Selezione guidata: dopo ogni conferma i campi si svuotano in automatico per evitare errori.</div>
+            <div class="muted">Selezione guidata: vengono bloccate le operazioni che non cambiano realmente la lista.</div>
           </div>
 
-          <div class="field">
+          <div class="field suggest-box">
             <label for="manageLoginInput">1. Inserisci il login dell'associate</label>
-            <input id="manageLoginInput" placeholder="es. mario" autocomplete="off" />
+            <input id="manageLoginInput" placeholder="es. mario (oppure digita parte del login)" autocomplete="off" oninput="renderManageSuggestions()" />
+            <div id="manageSuggestions" class="suggest-list"></div>
           </div>
 
           <div class="field">
             <label for="manageProcessSelect">2. Seleziona il processo</label>
-            <select id="manageProcessSelect"></select>
+            <select id="manageProcessSelect" onchange="updateManageButtonsState()"></select>
           </div>
 
           <div class="actions" style="margin-top:4px;">
-            <button class="btn-ok" onclick="openConfirmModal('ADD')">Aggiungi al processo</button>
-            <button class="btn-no" onclick="openConfirmModal('REMOVE')">Rimuovi dal processo</button>
+            <button id="btnAddManage" class="btn-ok" onclick="openConfirmModal('ADD')">Aggiungi al processo</button>
+            <button id="btnRemoveManage" class="btn-no" onclick="openConfirmModal('REMOVE')">Rimuovi dal processo</button>
           </div>
           <div id="manageMsg" class="muted"></div>
         </div>
@@ -523,7 +551,9 @@
       populateProcesses();
       renderCheck();
       renderOverview();
+      renderManageSuggestions();
       document.getElementById("manageProcessSelect").value = "";
+      updateManageButtonsState();
     }
 
     function switchView(view) {
@@ -537,6 +567,10 @@
       document.getElementById("viewManage").classList.toggle("hidden", view !== "manage");
 
       if (view === "overview") renderOverview();
+      if (view === "manage") {
+        renderManageSuggestions();
+        updateManageButtonsState();
+      }
       if (view === "overview" || view === "manage") loadAuditLog();
     }
 
@@ -564,6 +598,8 @@
       populateProcesses();
       renderCheck();
       renderOverview();
+      renderManageSuggestions();
+      updateManageButtonsState();
       await loadAuditLog();
       setStatus("Sincronizzato con Supabase.");
     }
@@ -612,10 +648,44 @@
       `).join("");
     }
 
+    function getDatasetLoginMap(dataset = currentDataset) {
+      const map = new Map(); // login -> array of process names
+      for (const p of processes.filter(proc => proc.dataset === dataset)) {
+        const set = loginsByProcess[p.id];
+        if (!set) continue;
+        for (const login of set) {
+          if (!map.has(login)) map.set(login, []);
+          map.get(login).push(p.name);
+        }
+      }
+      return map;
+    }
+
     function renderOverview() {
       const list = processes.filter(p => p.dataset === currentDataset);
       const q = (document.getElementById("overviewSearch")?.value || "").trim().toLowerCase();
       let totalAssigned = 0;
+
+      // Suggerimenti live per login parziali
+      const suggEl = document.getElementById("overviewSuggestions");
+      if (suggEl) {
+        if (!q) {
+          suggEl.innerHTML = "";
+        } else {
+          const loginMap = getDatasetLoginMap(currentDataset);
+          const matches = Array.from(loginMap.entries())
+            .filter(([login]) => login.includes(q))
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .slice(0, 12);
+          suggEl.innerHTML = matches.length
+            ? matches.map(([login, procs]) => `
+                <button type="button" class="suggest-chip" onclick="selectOverviewLogin('${escapeHtml(login)}')">
+                  ${escapeHtml(login)} <span class="muted">(${escapeHtml(procs.join(", "))})</span>
+                </button>
+              `).join("")
+            : `<span class="muted">Nessun login corrisponde a "${escapeHtml(q)}".</span>`;
+        }
+      }
 
       const wrap = document.getElementById("matrixWrap");
       if (!list.length) {
@@ -625,9 +695,20 @@
       }
 
       wrap.innerHTML = list.map(p => {
-        const items = Array.from(loginsByProcess[p.id] || new Set()).sort();
-        totalAssigned += items.length;
+        const set = loginsByProcess[p.id] || new Set();
+        totalAssigned += set.size;
 
+        // Porta in cima i login che matchano la ricerca
+        const items = Array.from(set).sort((a, b) => {
+          if (q) {
+            const aHit = a.includes(q) ? 0 : 1;
+            const bHit = b.includes(q) ? 0 : 1;
+            if (aHit !== bHit) return aHit - bHit;
+          }
+          return a.localeCompare(b);
+        });
+
+        const matchCount = q ? items.filter(l => l.includes(q)).length : set.size;
         const rowsHtml = items.length
           ? items.map(login => {
               const hit = q && login.includes(q);
@@ -640,15 +721,79 @@
           <div class="matrix-col">
             <div class="matrix-head">
               <span class="matrix-title" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
-              <span class="pill">${items.length}</span>
+              <span class="pill">${q ? `${matchCount}/${set.size}` : set.size}</span>
             </div>
             <div class="matrix-list">${rowsHtml}</div>
           </div>
         `;
       }).join("");
 
+      // Riporta in alto lo scroll delle colonne quando si cerca
+      wrap.querySelectorAll(".matrix-list").forEach(el => { el.scrollTop = 0; });
+
       document.getElementById("overviewMeta").textContent =
         `${list.length} processi · ${totalAssigned} assegnazioni totali`;
+    }
+
+    function selectOverviewLogin(login) {
+      const inp = document.getElementById("overviewSearch");
+      inp.value = login;
+      renderOverview();
+    }
+
+    function renderManageSuggestions() {
+      const el = document.getElementById("manageSuggestions");
+      if (!el) return;
+      const q = (document.getElementById("manageLoginInput")?.value || "").trim().toLowerCase();
+      if (!q || q.length < 2) {
+        el.innerHTML = "";
+        updateManageButtonsState();
+        return;
+      }
+
+      const loginMap = getDatasetLoginMap(currentDataset);
+      const matches = Array.from(loginMap.entries())
+        .filter(([login]) => login.includes(q))
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .slice(0, 8);
+
+      el.innerHTML = matches.map(([login, procs]) => `
+        <button type="button" class="suggest-chip" onclick="pickManageLogin('${escapeHtml(login)}')">
+          ${escapeHtml(login)} <span class="muted">(${escapeHtml(procs.join(", "))})</span>
+        </button>
+      `).join("");
+
+      updateManageButtonsState();
+    }
+
+    function pickManageLogin(login) {
+      document.getElementById("manageLoginInput").value = login;
+      renderManageSuggestions();
+    }
+
+    function updateManageButtonsState() {
+      const login = (document.getElementById("manageLoginInput")?.value || "").trim().toLowerCase();
+      const procId = document.getElementById("manageProcessSelect")?.value || "";
+      const btnAdd = document.getElementById("btnAddManage");
+      const btnRemove = document.getElementById("btnRemoveManage");
+      const msgEl = document.getElementById("manageMsg");
+
+      if (!login || !procId) {
+        if (btnAdd) btnAdd.disabled = false;
+        if (btnRemove) btnRemove.disabled = false;
+        return;
+      }
+
+      const present = (loginsByProcess[procId] || new Set()).has(login);
+      if (btnAdd) btnAdd.disabled = present;
+      if (btnRemove) btnRemove.disabled = !present;
+
+      if (msgEl && !msgEl.dataset.sticky) {
+        msgEl.style.color = "var(--muted)";
+        msgEl.textContent = present
+          ? `${login} è già presente nel processo selezionato (puoi solo rimuoverlo).`
+          : `${login} non è presente nel processo selezionato (puoi solo aggiungerlo).`;
+      }
     }
 
     async function loadAuditLog() {
@@ -689,6 +834,7 @@
       const procId = document.getElementById("manageProcessSelect").value;
       const proc = processes.find(p => p.id === procId);
       const msgEl = document.getElementById("manageMsg");
+      delete msgEl.dataset.sticky;
 
       if (!login) {
         msgEl.style.color = "#fbbf24";
@@ -698,6 +844,18 @@
       if (!proc) {
         msgEl.style.color = "#fbbf24";
         msgEl.textContent = "Seleziona prima un processo dal menu a tendina.";
+        return;
+      }
+
+      const present = (loginsByProcess[procId] || new Set()).has(login);
+      if (action === "ADD" && present) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = `Operazione bloccata: ${login} è già presente in ${proc.name}.`;
+        return;
+      }
+      if (action === "REMOVE" && !present) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = `Operazione bloccata: ${login} non è presente in ${proc.name}.`;
         return;
       }
 
@@ -728,26 +886,48 @@
       closeConfirmModal();
 
       const msgEl = document.getElementById("manageMsg");
+      let changedRows = [];
+
       if (action === "ADD") {
-        const { error } = await sb.from("trained_logins").upsert(
-          { process_id: procId, login, updated_by: currentUser.id },
-          { onConflict: "process_id,login" }
-        );
+        const { data, error } = await sb
+          .from("trained_logins")
+          .upsert(
+            { process_id: procId, login, updated_by: currentUser.id },
+            { onConflict: "process_id,login", ignoreDuplicates: true }
+          )
+          .select();
         if (error) {
           msgEl.style.color = "#fb7185";
           msgEl.textContent = "Errore aggiunta: " + error.message;
           return;
         }
+        changedRows = data || [];
       } else {
-        const { error } = await sb.from("trained_logins").delete().eq("process_id", procId).eq("login", login);
+        const { data, error } = await sb
+          .from("trained_logins")
+          .delete()
+          .eq("process_id", procId)
+          .eq("login", login)
+          .select();
         if (error) {
           msgEl.style.color = "#fb7185";
           msgEl.textContent = "Errore rimozione: " + error.message;
           return;
         }
+        changedRows = data || [];
       }
 
-      await sb.from("audit_log").insert({
+      if (!changedRows.length) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.dataset.sticky = "1";
+        msgEl.textContent = action === "ADD"
+          ? `${login} era già presente in ${procName}: nessuna modifica registrata.`
+          : `${login} non era presente in ${procName}: nessuna modifica registrata.`;
+        await reloadAll();
+        return;
+      }
+
+      const { error: logErr } = await sb.from("audit_log").insert({
         dataset: currentDataset,
         process_name: procName,
         login,
@@ -757,12 +937,20 @@
 
       document.getElementById("manageLoginInput").value = "";
       document.getElementById("manageProcessSelect").value = "";
+      document.getElementById("manageSuggestions").innerHTML = "";
 
-      msgEl.style.color = "#34d399";
-      msgEl.textContent = `${action === "ADD" ? "Inserito" : "Rimosso"} ${login} in ${procName}. Campi azzerati.`;
+      msgEl.dataset.sticky = "1";
+      if (logErr) {
+        msgEl.style.color = "#fbbf24";
+        msgEl.textContent = `${action === "ADD" ? "Inserito" : "Rimosso"} ${login} in ${procName}, ma log non salvato: ${logErr.message}`;
+      } else {
+        msgEl.style.color = "#34d399";
+        msgEl.textContent = `${action === "ADD" ? "Inserito" : "Rimosso"} ${login} in ${procName}. Campi azzerati.`;
+      }
 
       await reloadAll();
       document.getElementById("manageProcessSelect").value = "";
+      updateManageButtonsState();
     }
 
     async function createProcess() {
