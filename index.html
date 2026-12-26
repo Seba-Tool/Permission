@@ -44,7 +44,6 @@
     }
 
     .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
-    .row-start { justify-content: flex-start; }
 
     button, select, input, textarea {
       background: var(--bg-elevated);
@@ -87,7 +86,6 @@
     }
     .btn-no:hover { background: rgba(244, 63, 94, 0.28); }
 
-    /* Dataset toggle */
     .seg {
       display: inline-flex;
       background: var(--bg-elevated);
@@ -110,7 +108,6 @@
       font-weight: 700;
     }
 
-    /* Main navigation tabs */
     .nav-tabs {
       display: flex;
       flex-wrap: wrap;
@@ -171,17 +168,7 @@
       font-size: 12px;
       font-weight: 700;
     }
-    .warn-pill {
-      background: var(--warn-bg);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.4);
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
-    }
 
-    /* Overview matrix (Excel style) */
     .matrix-scroll {
       display: flex;
       gap: 12px;
@@ -239,11 +226,9 @@
     }
     .matrix-item.dim { opacity: 0.25; }
 
-    /* Form field stacks */
     .field { display: grid; gap: 6px; }
     .field label { font-size: 13px; font-weight: 600; color: var(--muted); }
 
-    /* Modal popup */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -296,9 +281,9 @@
   <!-- LOGIN -->
   <div id="authCard" class="card auth-box">
     <h1 style="margin:0;font-size:22px;">Permission Checker — BLQ1</h1>
-    <div class="muted">Accedi con l'account creato su Supabase Authentication.</div>
-    <input id="emailInput" type="email" placeholder="Email" />
-    <input id="passwordInput" type="password" placeholder="Password" onkeydown="if(event.key==='Enter') signIn()" />
+    <div class="muted">Inserisci il tuo login (oppure email completa) e la password condivisa.</div>
+    <input id="loginAuthInput" type="text" placeholder="Login (es. saratuzz)" autocomplete="username" />
+    <input id="passwordInput" type="password" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter') signIn()" />
     <button class="btn-primary" onclick="signIn()">Accedi</button>
     <div id="authMsg" class="muted" style="color:#fb7185;"></div>
   </div>
@@ -389,7 +374,6 @@
     <!-- VIEW 3: GESTIONE GUIDATA & NUOVI PROCESSI -->
     <div id="viewManage" class="hidden" style="display:grid; gap:16px;">
       <div class="grid-2">
-        <!-- Aggiungi / Rimuovi login guidato -->
         <div class="card" style="display:grid; gap:14px; align-content:start;">
           <div>
             <h2 style="margin:0 0 4px 0; font-size:17px;">Aggiungi o rimuovi login</h2>
@@ -413,7 +397,6 @@
           <div id="manageMsg" class="muted"></div>
         </div>
 
-        <!-- Crea nuovo processo -->
         <div class="card" style="display:grid; gap:14px; align-content:start;">
           <div>
             <h2 style="margin:0 0 4px 0; font-size:17px;">Nuovo processo</h2>
@@ -422,7 +405,7 @@
 
           <div class="field">
             <label for="newProcessName">Nome del processo</label>
-            <input id="newProcessName" placeholder="es. REBIN, PACK, ... " autocomplete="off" />
+            <input id="newProcessName" placeholder="es. REBIN, PACK..." autocomplete="off" />
           </div>
 
           <div class="actions">
@@ -470,15 +453,30 @@
   <script>
     const SUPABASE_URL = "https://bzsglipnldjgpinihqay.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_vXA53Cty4FPHOtqhXYCByQ_wK_UiZ4y";
+    const LOGIN_DOMAIN = "prova.tool";
     const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
     let currentDataset = "labor_move";
     let currentView = "check";
     let processes = [];
-    let loginsByProcess = {}; // process_id -> Set(login)
+    let loginsByProcess = {};
     let lastRows = [];
     let currentUser = null;
     let pendingMutation = null;
+
+    function normalizeAuthEmail(rawLogin) {
+      const cleaned = rawLogin.trim().toLowerCase();
+      if (!cleaned) return "";
+      return cleaned.includes("@") ? cleaned : `${cleaned}@${LOGIN_DOMAIN}`;
+    }
+
+    function formatActorLabel(email) {
+      if (!email) return "";
+      const suffix = `@${LOGIN_DOMAIN}`;
+      return email.toLowerCase().endsWith(suffix)
+        ? email.slice(0, -suffix.length)
+        : email;
+    }
 
     async function initAuth() {
       const { data: { session } } = await sb.auth.getSession();
@@ -493,16 +491,24 @@
       authCard.style.display = currentUser ? "none" : "grid";
       appWrap.classList.toggle("hidden", !currentUser);
       if (currentUser) {
-        document.getElementById("userInfo").textContent = `Utente: ${currentUser.email}`;
+        document.getElementById("userInfo").textContent = `Utente: ${formatActorLabel(currentUser.email)}`;
         reloadAll();
       }
     }
 
     async function signIn() {
-      const email = document.getElementById("emailInput").value.trim();
+      const rawLogin = document.getElementById("loginAuthInput").value;
+      const email = normalizeAuthEmail(rawLogin);
       const password = document.getElementById("passwordInput").value;
+      const msgEl = document.getElementById("authMsg");
+
+      if (!email || !password) {
+        msgEl.textContent = "Inserisci sia il login che la password.";
+        return;
+      }
+
       const { error } = await sb.auth.signInWithPassword({ email, password });
-      document.getElementById("authMsg").textContent = error ? error.message : "";
+      msgEl.textContent = error ? error.message : "";
     }
 
     async function signOut() {
@@ -517,7 +523,6 @@
       populateProcesses();
       renderCheck();
       renderOverview();
-      // Reset selezione processo guidata quando cambia dataset
       document.getElementById("manageProcessSelect").value = "";
     }
 
@@ -566,7 +571,6 @@
     function populateProcesses() {
       const list = processes.filter(p => p.dataset === currentDataset);
 
-      // Select operativo
       const sel = document.getElementById("processSelect");
       const prev = sel.value;
       sel.innerHTML = list.length
@@ -574,7 +578,6 @@
         : `<option value="">Nessun processo</option>`;
       if (list.some(p => p.id === prev)) sel.value = prev;
 
-      // Select guidato (parte sempre vuoto se non selezionato esplicitamente)
       const manageSel = document.getElementById("manageProcessSelect");
       const prevManage = manageSel.value;
       manageSel.innerHTML =
@@ -670,7 +673,7 @@
                   <td><span class="badge ${isAdd ? "si" : "no"}">${isAdd ? "ADD" : "REMOVE"}</span></td>
                   <td><code>${escapeHtml(row.login || "")}</code></td>
                   <td><strong>${escapeHtml(row.process_name || "")}</strong></td>
-                  <td class="muted">${escapeHtml(row.actor_email || "")}</td>
+                  <td class="muted">${escapeHtml(formatActorLabel(row.actor_email || ""))}</td>
                 </tr>
               `;
             }).join("");
@@ -681,7 +684,6 @@
       if (b2) b2.innerHTML = html;
     }
 
-    /* GESTIONE GUIDATA CON POP-UP */
     function openConfirmModal(action) {
       const login = document.getElementById("manageLoginInput").value.trim().toLowerCase();
       const procId = document.getElementById("manageProcessSelect").value;
@@ -753,7 +755,6 @@
         actor_email: currentUser.email
       });
 
-      // Reset automatico di entrambi i campi per evitare errori sul login successivo
       document.getElementById("manageLoginInput").value = "";
       document.getElementById("manageProcessSelect").value = "";
 
@@ -764,7 +765,6 @@
       document.getElementById("manageProcessSelect").value = "";
     }
 
-    /* CREAZIONE NUOVO PROCESSO */
     async function createProcess() {
       const nameInput = document.getElementById("newProcessName");
       const name = nameInput.value.trim().toUpperCase();
