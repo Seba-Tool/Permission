@@ -107,6 +107,10 @@
       color: #0b1120;
       font-weight: 700;
     }
+    .seg.sm button {
+      padding: 5px 11px;
+      font-size: 12px;
+    }
 
     .nav-tabs {
       display: flex;
@@ -169,6 +173,30 @@
       border-radius: 999px;
       font-size: 12px;
       font-weight: 700;
+    }
+
+    .live-banner {
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      color: #d1fae5;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .live-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: #10b981;
+      margin-right: 6px;
+      box-shadow: 0 0 8px #10b981;
     }
 
     .matrix-scroll {
@@ -317,7 +345,7 @@
   <div id="authCard" class="card auth-box">
     <h1 style="margin:0;font-size:22px;">Permission Checker — BLQ1</h1>
     <div class="muted">Inserisci il tuo login (oppure email completa) e la password condivisa.</div>
-    <input id="loginAuthInput" type="text" placeholder="Login (es. sebatrov)" autocomplete="username" />
+    <input id="loginAuthInput" type="text" placeholder="Login (es. saratuzz)" autocomplete="username" />
     <input id="passwordInput" type="password" placeholder="Password" autocomplete="current-password" onkeydown="if(event.key==='Enter') signIn()" />
     <button class="btn-primary" onclick="signIn()">Accedi</button>
     <div id="authMsg" class="muted" style="color:#fb7185;"></div>
@@ -354,11 +382,24 @@
     <!-- VIEW 1: CONTROLLO OPERATIVO -->
     <div id="viewCheck" class="grid-2">
       <div class="card">
-        <div class="row" style="margin-bottom:12px;">
+        <div class="row" style="margin-bottom:10px;">
           <label for="processSelect"><strong>Processo da controllare</strong></label>
-          <select id="processSelect" onchange="renderCheck()"></select>
+          <div class="seg sm" title="Scegli se lavorare in modo isolato o condiviso in tempo reale">
+            <button id="modeLocal" class="active" onclick="switchCheckMode('local')">Locale</button>
+            <button id="modeShared" onclick="switchCheckMode('shared')">Condivisa</button>
+          </div>
         </div>
-        <textarea id="loginInput" placeholder="Incolla qui i login (uno per riga o in colonna)..." oninput="renderCheck()"></textarea>
+
+        <div id="sharedBanner" class="live-banner hidden">
+          <span><span class="live-dot"></span><strong>Modalità Condivisa</strong> · <span id="sharedOnlineInfo">0 online</span></span>
+          <span id="sharedLastUpdate" style="opacity:0.85;">In attesa di sincronizzazione...</span>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <select id="processSelect" onchange="onCheckProcessChange()" style="width:100%;"></select>
+        </div>
+
+        <textarea id="loginInput" placeholder="Incolla qui i login (uno per riga o in colonna)..." oninput="onCheckTextInput()"></textarea>
         <div class="actions" style="margin-top:12px;">
           <button class="btn-ok" onclick="copyList('si')">Copia SI</button>
           <button class="btn-no" onclick="copyList('no')">Copia NO</button>
@@ -547,6 +588,11 @@
 
     let currentDataset = "labor_move";
     let currentView = "check";
+    let checkMode = "local"; // "local" | "shared"
+    let localDraft = { text: "", processId: "" };
+    let sharedChannel = null;
+    let sharedPushTimer = null;
+
     let processes = [];
     let loginsByProcess = {};
     let lastRows = [];
@@ -586,6 +632,7 @@
         await checkBulkAdmin();
         await reloadAll();
       } else {
+        await disconnectSharedChannel();
         isBulkAdmin = false;
         applyAdminUI();
       }
@@ -625,15 +672,22 @@
     }
 
     async function signOut() {
+      await disconnectSharedChannel();
       await sb.auth.signOut();
     }
 
-    function switchDataset(ds) {
+    async function switchDataset(ds) {
       currentDataset = ds;
       document.getElementById("dsMove").classList.toggle("active", ds === "labor_move");
       document.getElementById("dsShare").classList.toggle("active", ds === "labor_share");
       document.getElementById("activeDatasetLabel").textContent = ds === "labor_move" ? "LABOR MOVE" : "LABOR SHARE";
       populateProcesses();
+
+      if (checkMode === "shared") {
+        await connectSharedChannel();
+        await loadSharedState();
+      }
+
       renderCheck();
       renderOverview();
       renderManageSuggestions();
@@ -662,6 +716,164 @@
       if (view === "overview" || view === "manage") loadAuditLog();
     }
 
+    // ---- MODALITÀ LOCALE / CONDIVISA (REALTIME) ----
+    async function switchCheckMode(mode) {
+      if (mode === checkMode) return;
+
+      const loginEl = document.getElementById("loginInput");
+      const procEl = document.getElementById("processSelect");
+
+      if (checkMode === "local" && mode === "shared") {
+        localDraft = { text: loginEl.value, processId: procEl.value };
+      }
+
+      checkMode = mode;
+      document.getElementById("modeLocal").classList.toggle("active", mode === "local");
+      document.getElementById("modeShared").classList.toggle("active", mode === "shared");
+      document.getElementById("sharedBanner").classList.toggle("hidden", mode !== "shared");
+
+      if (mode === "shared") {
+        await connectSharedChannel();
+        await loadSharedState();
+      } else {
+        await disconnectSharedChannel();
+        loginEl.value = localDraft.text;
+        if (localDraft.processId && Array.from(procEl.options).some(o => o.value === localDraft.processId)) {
+          procEl.value = localDraft.processId;
+        }
+        renderCheck();
+      }
+    }
+
+    async function loadSharedState() {
+      const { data, error } = await sb
+        .from("shared_check_state")
+        .select("*")
+        .eq("dataset", currentDataset)
+        .maybeSingle();
+
+      if (error) {
+        document.getElementById("sharedLastUpdate").textContent = "Errore caricamento: " + error.message;
+        return;
+      }
+      if (data) applySharedRow(data);
+    }
+
+    function applySharedRow(row) {
+      if (checkMode !== "shared" || row.dataset !== currentDataset) return;
+      const loginEl = document.getElementById("loginInput");
+      const procEl = document.getElementById("processSelect");
+
+      if (row.process_id && Array.from(procEl.options).some(o => o.value === row.process_id)) {
+        procEl.value = row.process_id;
+      }
+      if (typeof row.logins_text === "string" && loginEl.value !== row.logins_text) {
+        const start = loginEl.selectionStart;
+        const end = loginEl.selectionEnd;
+        loginEl.value = row.logins_text;
+        try { loginEl.setSelectionRange(start, end); } catch (_) {}
+      }
+
+      const actor = formatActorLabel(row.updated_by || "");
+      const when = row.updated_at
+        ? new Date(row.updated_at).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+        : "";
+      document.getElementById("sharedLastUpdate").textContent = actor
+        ? `Ultima modifica: ${actor} (${when})`
+        : "Pronto per la modifica condivisa";
+
+      renderCheck();
+    }
+
+    function scheduleSharedPush(immediate = false) {
+      if (checkMode !== "shared" || !currentUser) return;
+      clearTimeout(sharedPushTimer);
+      if (immediate) {
+        pushSharedState();
+      } else {
+        sharedPushTimer = setTimeout(pushSharedState, 350);
+      }
+    }
+
+    async function pushSharedState() {
+      if (checkMode !== "shared" || !currentUser) return;
+      const procId = document.getElementById("processSelect").value || null;
+      const loginsText = document.getElementById("loginInput").value;
+      const actor = formatActorLabel(currentUser.email);
+
+      const { error } = await sb
+        .from("shared_check_state")
+        .upsert({
+          dataset: currentDataset,
+          process_id: procId,
+          logins_text: loginsText,
+          updated_by: currentUser.email || actor,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "dataset" });
+
+      if (error) {
+        document.getElementById("sharedLastUpdate").textContent = "Errore sync: " + error.message;
+      } else {
+        const now = new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        document.getElementById("sharedLastUpdate").textContent = `Salvato da ${actor} (${now})`;
+      }
+    }
+
+    async function connectSharedChannel() {
+      await disconnectSharedChannel();
+      if (!currentUser) return;
+
+      const userLabel = formatActorLabel(currentUser.email);
+      const channelName = `shared_check_${currentDataset}`;
+      sharedChannel = sb.channel(channelName, {
+        config: { presence: { key: userLabel || currentUser.id } }
+      });
+
+      sharedChannel
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "shared_check_state",
+            filter: `dataset=eq.${currentDataset}`
+          },
+          payload => {
+            if (payload.new) applySharedRow(payload.new);
+          }
+        )
+        .on("presence", { event: "sync" }, () => {
+          const state = sharedChannel.presenceState();
+          const users = Object.keys(state);
+          document.getElementById("sharedOnlineInfo").textContent =
+            users.length ? `${users.length} online (${users.join(", ")})` : "1 online";
+        });
+
+      sharedChannel.subscribe(async status => {
+        if (status === "SUBSCRIBED") {
+          await sharedChannel.track({ user: userLabel, at: new Date().toISOString() });
+        }
+      });
+    }
+
+    async function disconnectSharedChannel() {
+      clearTimeout(sharedPushTimer);
+      if (sharedChannel) {
+        try { await sb.removeChannel(sharedChannel); } catch (_) {}
+        sharedChannel = null;
+      }
+    }
+
+    function onCheckProcessChange() {
+      renderCheck();
+      if (checkMode === "shared") scheduleSharedPush(true);
+    }
+
+    function onCheckTextInput() {
+      renderCheck();
+      if (checkMode === "shared") scheduleSharedPush(false);
+    }
+
     async function reloadAll() {
       setStatus("Caricamento dal database...");
       const { data: procs, error: pErr } = await sb
@@ -684,6 +896,7 @@
       }
 
       populateProcesses();
+      if (checkMode === "shared") await loadSharedState();
       renderCheck();
       renderOverview();
       renderManageSuggestions();
@@ -1284,6 +1497,7 @@
     function clearLogins() {
       document.getElementById("loginInput").value = "";
       renderCheck();
+      if (checkMode === "shared") scheduleSharedPush(true);
     }
 
     function setStatus(msg) {
